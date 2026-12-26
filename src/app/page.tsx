@@ -4,23 +4,18 @@ import { DatabaseZap, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DetailDrawer } from "@/components/DetailDrawer";
 import { FilterPanel } from "@/components/FilterPanel";
+import { IngestaModal, type EstadoIngesta } from "@/components/IngestaModal";
 import { MatchList, type Chip } from "@/components/MatchList";
 import { StatusBar } from "@/components/StatusBar";
 import { SummaryPanel } from "@/components/SummaryPanel";
 import { TopBar } from "@/components/TopBar";
-import { api } from "@/lib/api";
+import { api, ingestaStream } from "@/lib/api";
 import {
-  FILTROS_VACIOS,
-  totalFiltros,
-  type Filtros,
-  type Opciones,
-  type PartidoItem,
-  type Resumen,
+  FILTROS_VACIOS, totalFiltros, type Filtros, type Opciones, type PartidoItem, type Resumen,
 } from "@/lib/types";
 
 const PAGINA = 40;
 
-/** Única pantalla de la aplicación: filtros · lista · resumen (sin rutas). */
 export default function Home() {
   const [filtros, setFiltros] = useState<Filtros>(FILTROS_VACIOS);
   const [aplicados, setAplicados] = useState<Filtros>(FILTROS_VACIOS);
@@ -43,31 +38,27 @@ export default function Home() {
   const [oscuro, setOscuro] = useState(false);
   const [mensaje, setMensaje] = useState<string | null>(null);
   const [ingestando, setIngestando] = useState(false);
+  const [ingestaEstado, setIngestaEstado] = useState<EstadoIngesta>({
+    abierto: false, fase: "", mensaje: "", porcentaje: 0, error: null, fin: false,
+  });
   const ticket = useRef(0);
 
   /* eslint-disable react-hooks/set-state-in-effect */
-  // Preferencias locales (favoritos, tema)
   useEffect(() => {
     try {
       setFavoritos(JSON.parse(localStorage.getItem("favoritos") ?? "[]"));
       const t = localStorage.getItem("tema") === "oscuro";
       setOscuro(t);
       document.documentElement.classList.toggle("dark", t);
-    } catch {
-      /* sin almacenamiento disponible */
-    }
+    } catch { /* sin almacenamiento */ }
   }, []);
 
   const cargarOpciones = useCallback(() => {
     setErrorInicial(null);
-    api
-      .opciones()
-      .then(setOpciones)
-      .catch((e: Error) => setErrorInicial(e.message));
+    api.opciones().then(setOpciones).catch((e: Error) => setErrorInicial(e.message));
   }, []);
   useEffect(cargarOpciones, [cargarOpciones]);
 
-  // Filtros en vivo con debounce de 300 ms
   useEffect(() => {
     const t = setTimeout(() => setAplicados(filtros), 300);
     return () => clearTimeout(t);
@@ -77,7 +68,6 @@ export default function Home() {
   const hayFiltros = totalFiltros(efectivos) > 0;
   const claveReset = JSON.stringify(efectivos);
 
-  // Búsqueda: primero la lista (rápida) y después el resumen estadístico
   useEffect(() => {
     if (errorInicial) return;
     const mio = ++ticket.current;
@@ -116,13 +106,10 @@ export default function Home() {
       const r = await api.buscar(efectivos, PAGINA, partidos.length, false);
       if (mio !== ticket.current) return;
       setPartidos((prev) => [...prev, ...r.data.filter((n) => !prev.some((p) => p.id === n.id))]);
-    } catch {
-      /* se reintenta al seguir desplazando */
-    } finally {
+    } catch { /* se reintenta */ } finally {
       setCargandoMas(false);
     }
   }, [efectivos, partidos.length]);
-
   /* eslint-enable react-hooks/set-state-in-effect */
 
   const cambiar = useCallback((patch: Partial<Filtros>) => setFiltros((f) => ({ ...f, ...patch })), []);
@@ -157,9 +144,7 @@ export default function Home() {
       const csv = filas.map((f) => f.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(";")).join("\n");
       const url = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }));
       const a = document.createElement("a");
-      a.href = url;
-      a.download = "partidos.csv";
-      a.click();
+      a.href = url; a.download = "partidos.csv"; a.click();
       URL.revokeObjectURL(url);
       setMensaje(`Exportados ${r.data.length} partidos a partidos.csv`);
     } catch (e) {
@@ -168,13 +153,25 @@ export default function Home() {
   };
 
   const actualizar = async () => {
+    setIngestaEstado({ abierto: true, fase: "inicio", mensaje: "Iniciando ingesta…", porcentaje: 0, error: null, fin: false });
     setIngestando(true);
     setMensaje("Actualizando datos en segundo plano…");
     try {
-      const r = await api.ingesta();
-      setMensaje(`${r.mensaje} ${r.data.partidos} partidos · ${r.data.equipos} equipos · ${r.data.jugadores} jugadores.`);
+      await ingestaStream((e) => {
+        if (e.tipo === "progreso") {
+          setIngestaEstado((s) => ({ ...s, fase: e.fase, mensaje: e.mensaje, actual: e.actual, total: e.total, porcentaje: e.porcentaje ?? s.porcentaje }));
+        } else if (e.tipo === "fin") {
+          setIngestaEstado((s) => ({ ...s, fase: "fin", mensaje: e.mensaje, porcentaje: 100, fin: true }));
+          setMensaje(e.mensaje);
+        } else if (e.tipo === "error") {
+          setIngestaEstado((s) => ({ ...s, error: e.mensaje }));
+          setMensaje(`La ingesta se detuvo: ${e.mensaje}`);
+        }
+      });
+      cargarOpciones();
     } catch (e) {
-      setMensaje(`La ingesta se detuvo: ${(e as Error).message}. La app sigue usando los datos locales.`);
+      setIngestaEstado((s) => ({ ...s, error: (e as Error).message }));
+      setMensaje(`La ingesta se detuvo: ${(e as Error).message}`);
     } finally {
       setIngestando(false);
     }
@@ -199,13 +196,13 @@ export default function Home() {
       <main className="h-screen grid place-items-center p-6">
         <div className="max-w-lg bg-panel border border-line rounded-md p-6 shadow-sm">
           <div className="flex items-center gap-2 text-loss font-bold text-[14px]">
-            <DatabaseZap size={18} /> Base de datos local no disponible
+            <DatabaseZap size={18} /> No se pudieron leer los datos locales
           </div>
           <p className="text-[12px] text-muted mt-2">{errorInicial}</p>
           <ol className="list-decimal pl-5 text-[12px] mt-3 space-y-1">
-            <li>Comprueba que el servicio de base de datos local está iniciado.</li>
-            <li>Revisa las credenciales en el archivo <code className="bg-soft px-1 rounded">.env</code> (DATABASE_URL).</li>
-            <li>Crea el esquema con <code className="bg-soft px-1 rounded">npx drizzle-kit push</code> y pulsa «Reintentar».</li>
+            <li>Comprueba que la carpeta <code className="bg-soft px-1 rounded">datos/</code> existe junto al programa.</li>
+            <li>Pulsa «Actualizar datos» para generarlos desde las APIs (necesita tokens en <code className="bg-soft px-1 rounded">.env</code>).</li>
+            <li>O coloca tus propios <code className="bg-soft px-1 rounded">.xlsx</code> en <code className="bg-soft px-1 rounded">datos/</code>.</li>
           </ol>
           <button onClick={cargarOpciones} className="mt-4 h-8 px-3 rounded bg-brand text-white text-[12px] flex items-center gap-1.5 cursor-pointer hover:bg-brand-2">
             <RefreshCw size={12} /> Reintentar
@@ -218,31 +215,16 @@ export default function Home() {
   return (
     <div className="h-screen flex flex-col">
       <TopBar
-        mostrando={total}
-        total={totalGlobal || total}
-        oscuro={oscuro}
-        actualizando={ingestando}
-        onActualizar={actualizar}
-        onExportar={exportar}
-        onTema={cambiarTema}
+        mostrando={total} total={totalGlobal || total} oscuro={oscuro} actualizando={ingestando}
+        onActualizar={actualizar} onExportar={exportar} onTema={cambiarTema}
       />
       <main className="flex-1 min-h-0 grid gap-2 p-2 grid-cols-[280px_minmax(0,45fr)_minmax(0,55fr)]">
         <FilterPanel filtros={filtros} opciones={opciones} vista={vista} onVista={setVista} onCambio={cambiar} onLimpiar={limpiar} />
         <MatchList
-          partidos={partidos}
-          total={total}
-          cargando={cargando}
-          cargandoMas={cargandoMas}
-          error={errorLista}
-          chips={chips}
-          favoritos={favoritos}
-          soloFavoritos={soloFav}
-          orden={filtros.orden}
-          seleccionado={seleccionado}
-          claveReset={claveReset}
-          onSelect={setSeleccionado}
-          onFav={toggleFav}
-          onSoloFav={() => setSoloFav((s) => !s)}
+          partidos={partidos} total={total} cargando={cargando} cargandoMas={cargandoMas}
+          error={errorLista} chips={chips} favoritos={favoritos} soloFavoritos={soloFav}
+          orden={filtros.orden} seleccionado={seleccionado} claveReset={claveReset}
+          onSelect={setSeleccionado} onFav={toggleFav} onSoloFav={() => setSoloFav((s) => !s)}
           onOrden={() => cambiar({ orden: filtros.orden === "recientes" ? "antiguos" : "recientes" })}
           onMas={cargarMas}
         />
@@ -250,6 +232,7 @@ export default function Home() {
       </main>
       <StatusBar mensaje={mensaje} ingestando={ingestando} totalGlobal={totalGlobal} />
       <DetailDrawer id={seleccionado} onClose={() => setSeleccionado(null)} />
+      <IngestaModal estado={ingestaEstado} onCerrar={() => setIngestaEstado((s) => ({ ...s, abierto: false }))} />
     </div>
   );
 }
