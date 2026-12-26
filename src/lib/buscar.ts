@@ -254,6 +254,6 @@ export async function detalle(id: number) {
       tipo: e.tipo, minuto: e.minuto, detalle: e.detalle, equipoId: e.equipoId,
       jugador: jug.get(e.jugadorId ?? 0)?.nombre ?? null, asistente: jug.get(e.asistenteId ?? 0)?.nombre ?? null,
     })),
-    estadisticas: stats.map((s) => ({ equipoId: s.equipoId, ...s })),
+    estadisticas: stats.map((s) => ({ ...s })),
   };
 }
