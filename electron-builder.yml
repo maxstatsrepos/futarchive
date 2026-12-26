@@ -4,14 +4,12 @@ directories:
   output: dist-electron
 files:
   - electron/**/*
-  - "!node_modules/**/*"
+  - package.json
 extraResources:
   - from: .next/standalone
     to: app
   - from: .next/static
     to: app/.next/static
-  - from: public
-    to: app/public
 win:
   target: nsis
   artifactName: BuscadorFutbol-${version}-setup.${ext}
