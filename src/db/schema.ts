@@ -7,6 +7,7 @@ import {
   pgTable,
   serial,
   text,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 
 // Esquema equivalente al de MySQL pedido (futbol_db), adaptado a PostgreSQL.
@@ -21,11 +22,15 @@ export const tipoEvento = pgEnum("tipo_evento", [
   "penalti_cometido",
 ]);
 
-export const ligas = pgTable("ligas", {
-  id: serial("id").primaryKey(),
-  nombre: text("nombre").notNull(),
-  pais: text("pais").notNull(),
-});
+export const ligas = pgTable(
+  "ligas",
+  {
+    id: serial("id").primaryKey(),
+    nombre: text("nombre").notNull(),
+    pais: text("pais").notNull(),
+  },
+  (t) => [uniqueIndex("ligas_nombre_idx").on(t.nombre)],
+);
 
 export const temporadas = pgTable(
   "temporadas",
@@ -37,7 +42,10 @@ export const temporadas = pgTable(
     anio: integer("anio").notNull(),
     nombre: text("nombre").notNull(),
   },
-  (t) => [index("temporadas_liga_idx").on(t.ligaId)],
+  (t) => [
+    index("temporadas_liga_idx").on(t.ligaId),
+    uniqueIndex("temporadas_liga_anio_idx").on(t.ligaId, t.anio),
+  ],
 );
 
 export const equipos = pgTable(
@@ -56,6 +64,7 @@ export const equipos = pgTable(
   (t) => [
     index("equipos_liga_idx").on(t.ligaId),
     index("equipos_norm_idx").on(t.nombreNormalizado),
+    uniqueIndex("equipos_nombre_idx").on(t.nombre),
   ],
 );
 
@@ -70,7 +79,11 @@ export const jugadores = pgTable(
     dorsal: integer("dorsal"),
     fechaNacimiento: date("fecha_nacimiento", { mode: "string" }),
   },
-  (t) => [index("jugadores_equipo_idx").on(t.equipoId), index("jugadores_nombre_idx").on(t.nombre)],
+  (t) => [
+    index("jugadores_equipo_idx").on(t.equipoId),
+    index("jugadores_nombre_idx").on(t.nombre),
+    uniqueIndex("jugadores_nombre_equipo_idx").on(t.nombre, t.equipoId),
+  ],
 );
 
 export const entrenadores = pgTable(
@@ -87,11 +100,15 @@ export const entrenadores = pgTable(
   (t) => [index("entrenadores_equipo_idx").on(t.equipoId)],
 );
 
-export const arbitros = pgTable("arbitros", {
-  id: serial("id").primaryKey(),
-  nombre: text("nombre").notNull(),
-  pais: text("pais"),
-});
+export const arbitros = pgTable(
+  "arbitros",
+  {
+    id: serial("id").primaryKey(),
+    nombre: text("nombre").notNull(),
+    pais: text("pais"),
+  },
+  (t) => [uniqueIndex("arbitros_nombre_idx").on(t.nombre)],
+);
 
 export const partidos = pgTable(
   "partidos",
