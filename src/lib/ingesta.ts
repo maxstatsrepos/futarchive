@@ -1,4 +1,4 @@
-import { escribirLibro } from "@/lib/excel";
+import { agregarFilas } from "@/lib/excel";
 
 const FD = "https://api.football-data.org/v4";
 const AF = "https://v3.football.api-sports.io";
@@ -59,7 +59,6 @@ export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
     return { partidos: 0, equipos: 0, jugadores: 0, eventos: 0, alineaciones: 0, estadisticas: 0, mensaje: "Faltan FOOTBALL_DATA_TOKEN y API_FOOTBALL_KEY en .env" };
   }
 
-  // Acumuladores para los Excel
   const ligas = new Map<string, { ID: number; Nombre: string; País: string }>();
   const temporadas = new Map<string, { ID: number; "Liga ID": number; Año: number; Nombre: string }>();
   const equipos = new Map<string, { ID: number; "Liga ID": number; Nombre: string; Normalizado: string; Siglas: string; Color: string; Logo: string | null }>();
@@ -102,7 +101,7 @@ export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
     return jugadores.get(key)!;
   };
 
-  // ---------- 1. Football-Data.org: ligas, temporadas, equipos, partidos, árbitros ----------
+  // ---------- 1. Football-Data.org ----------
   const competiciones = ["PL", "PD", "SA", "BL1"];
   const temporada = 2024;
 
@@ -133,13 +132,12 @@ export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
           "Stats Avanzada": false, "API Fixture ID": null,
         });
       }
-      await sleep(6500); // 10 req/min
+      await sleep(6500);
     }
   }
 
-  // ---------- 2. API-Football: eventos, alineaciones, stats, jugadores ----------
+  // ---------- 2. API-Football ----------
   if (af) {
-    // Buscamos los fixture IDs por liga/temporada una vez
     const afLeagues = [
       { id: 39, nombre: "Premier League" },
       { id: 140, nombre: "La Liga" },
@@ -169,12 +167,9 @@ export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
       await sleep(1200);
     }
 
-    // Límite free: 100 req/día. Procesamos como máximo 30 fixtures para no agotar.
     const maxFixtures = Math.min(fixtureIds.length, 30);
     for (let i = 0; i < maxFixtures; i++) {
       const fx = fixtureIds[i];
-
-      // Emparejar con el partido de FD ya insertado (por nombres + fecha)
       const match = partidos.find((p) =>
         p["Local"] === fx.local && p["Visitante"] === fx.visitante && p["Fecha"] === fx.fecha);
       if (!match) continue;
@@ -185,12 +180,9 @@ export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
         upsertArb(fx.arbitro, null);
         match["Árbitro"] = fx.arbitro;
       }
-
-      const liga = ligas.get(String(match["Liga"]))!;
       const loc = equipos.get(String(match["Local"]))!;
       const vis = equipos.get(String(match["Visitante"]))!;
 
-      // --- Eventos + alineaciones + estadísticas en una sola llamada por fixture ---
       try {
         const r = await getJson<{ response: { events: AFEvent[]; lineups: AFLineup[]; statistics: AFStats[] }[] }>(
           `${AF}/fixtures?id=${fx.fixtureId}`,
@@ -199,7 +191,6 @@ export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
         const data = r.response[0];
         if (!data) continue;
 
-        // Eventos
         for (const e of data.events ?? []) {
           let tipo: string | null = null;
           let detalle: string | null = null;
@@ -208,12 +199,9 @@ export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
             detalle = e.detail === "Penalty" ? "penalti" : e.detail === "Own Goal" ? "propia" : e.detail === "Header" ? "cabeza" : e.detail === "Free-kick" ? "falta" : "normal";
           } else if (e.type === "Card") {
             tipo = e.detail === "Red Card" ? "roja" : e.detail === "Yellow Card" ? "amarilla" : null;
-          } else if (e.type === "subst") {
-            continue;
           }
           if (!tipo) continue;
-          const esLocal = e.team.id === fx.fixtureId ? true : e.team.name === loc.Nombre;
-          const equipoId = esLocal ? loc.ID : vis.ID;
+          const equipoId = e.team.name === loc.Nombre ? loc.ID : vis.ID;
           const jug = e.player ? upsertJug(e.player.name, equipoId) : null;
           const asi = e.assist ? upsertJug(e.assist.name, equipoId) : null;
           eventos.push({
@@ -222,10 +210,8 @@ export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
           });
         }
 
-        // Alineaciones
         for (const lu of data.lineups ?? []) {
-          const esLocal = lu.team.name === loc.Nombre;
-          const equipoId = esLocal ? loc.ID : vis.ID;
+          const equipoId = lu.team.name === loc.Nombre ? loc.ID : vis.ID;
           const add = (pl: AFLineup["startXI"][number]["player"], titular: boolean) => {
             const jug = upsertJug(pl.name, equipoId, { posicion: pl.pos, dorsal: pl.number });
             alineaciones.push({
@@ -238,7 +224,6 @@ export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
           for (const p of lu.substitutes ?? []) add(p.player, false);
         }
 
-        // Estadísticas por equipo
         const statMap = (stats: AFStat[]) => {
           const get = (t: string) => {
             const x = stats.find((s) => s.type === t);
@@ -256,10 +241,8 @@ export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
           };
         };
         for (const st of data.statistics ?? []) {
-          const esLocal = st.team.name === loc.Nombre;
-          const equipoId = esLocal ? loc.ID : vis.ID;
-          const m = statMap(st.statistics);
-          estadisticas.push({ "Partido ID": partidoId, "Equipo ID": equipoId, ...m });
+          const equipoId = st.team.name === loc.Nombre ? loc.ID : vis.ID;
+          estadisticas.push({ "Partido ID": partidoId, "Equipo ID": equipoId, ...statMap(st.statistics) });
         }
         match["Stats Avanzada"] = true;
       } catch (e) {
@@ -268,7 +251,6 @@ export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
       await sleep(1200);
     }
 
-    // Jugadores por equipo (opcional, consume requests): máximo 8 equipos
     const equiposMuestra = [...equipos.values()].slice(0, 8);
     for (const eq of equiposMuestra) {
       try {
@@ -281,35 +263,30 @@ export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
     }
   }
 
-  // ---------- 3. Escribir Excel ----------
-  await escribirLibro("ligas", [{ nombre: "Ligas", columnas: [
+  // ---------- 3. Escribir Excel (append, sin borrar) ----------
+  const colLigas = [
     { header: "ID", key: "ID", width: 8 }, { header: "Nombre", key: "Nombre", width: 28 }, { header: "País", key: "País", width: 18 },
-  ], filas: [...ligas.values()] }]);
-
-  await escribirLibro("temporadas", [{ nombre: "Temporadas", columnas: [
+  ];
+  const colTemporadas = [
     { header: "ID", key: "ID", width: 8 }, { header: "Liga ID", key: "Liga ID", width: 10 },
     { header: "Año", key: "Año", width: 10 }, { header: "Nombre", key: "Nombre", width: 14 },
-  ], filas: [...temporadas.values()] }]);
-
-  await escribirLibro("equipos", [{ nombre: "Equipos", columnas: [
+  ];
+  const colEquipos = [
     { header: "ID", key: "ID", width: 8 }, { header: "Liga ID", key: "Liga ID", width: 10 },
     { header: "Nombre", key: "Nombre", width: 28 }, { header: "Normalizado", key: "Normalizado", width: 28 },
     { header: "Siglas", key: "Siglas", width: 10 }, { header: "Color", key: "Color", width: 12 },
     { header: "Logo", key: "Logo", width: 40 },
-  ], filas: [...equipos.values()] }]);
-
-  await escribirLibro("arbitros", [{ nombre: "Árbitros", columnas: [
+  ];
+  const colArbitros = [
     { header: "ID", key: "ID", width: 8 }, { header: "Nombre", key: "Nombre", width: 28 }, { header: "País", key: "País", width: 18 },
-  ], filas: [...arbitros.values()] }]);
-
-  await escribirLibro("jugadores", [{ nombre: "Jugadores", columnas: [
+  ];
+  const colJugadores = [
     { header: "ID", key: "ID", width: 8 }, { header: "Nombre", key: "Nombre", width: 28 },
     { header: "Equipo ID", key: "Equipo ID", width: 10 }, { header: "Posición", key: "Posición", width: 10 },
     { header: "Nacionalidad", key: "Nacionalidad", width: 16 }, { header: "Dorsal", key: "Dorsal", width: 8 },
     { header: "Nacimiento", key: "Nacimiento", width: 14 }, { header: "Edad", key: "Edad", width: 8 },
-  ], filas: [...jugadores.values()] }]);
-
-  await escribirLibro("partidos", [{ nombre: "Partidos", columnas: [
+  ];
+  const colPartidos = [
     { header: "ID", key: "ID", width: 8 }, { header: "Fecha", key: "Fecha", width: 12 },
     { header: "Liga", key: "Liga", width: 22 }, { header: "Temporada", key: "Temporada", width: 12 },
     { header: "Fase", key: "Fase", width: 18 }, { header: "Jornada", key: "Jornada", width: 9 },
@@ -317,16 +294,14 @@ export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
     { header: "Goles V", key: "Goles V", width: 9 }, { header: "Visitante", key: "Visitante", width: 24 },
     { header: "Árbitro", key: "Árbitro", width: 22 }, { header: "Estadio", key: "Estadio", width: 24 },
     { header: "Stats Avanzada", key: "Stats Avanzada", width: 14 }, { header: "API Fixture ID", key: "API Fixture ID", width: 14 },
-  ], filas: partidos }]);
-
-  await escribirLibro("eventos", [{ nombre: "Eventos", columnas: [
+  ];
+  const colEventos = [
     { header: "ID", key: "ID", width: 8 }, { header: "Partido ID", key: "Partido ID", width: 10 },
     { header: "Tipo", key: "Tipo", width: 16 }, { header: "Minuto", key: "Minuto", width: 8 },
     { header: "Detalle", key: "Detalle", width: 12 }, { header: "Jugador ID", key: "Jugador ID", width: 10 },
     { header: "Equipo ID", key: "Equipo ID", width: 10 }, { header: "Asistente ID", key: "Asistente ID", width: 12 },
-  ], filas: eventos }]);
-
-  await escribirLibro("alineaciones", [{ nombre: "Alineaciones", columnas: [
+  ];
+  const colAlineaciones = [
     { header: "ID", key: "ID", width: 8 }, { header: "Partido ID", key: "Partido ID", width: 10 },
     { header: "Equipo ID", key: "Equipo ID", width: 10 }, { header: "Jugador ID", key: "Jugador ID", width: 10 },
     { header: "Titular", key: "Titular", width: 8 }, { header: "Minutos", key: "Minutos", width: 8 },
@@ -334,9 +309,8 @@ export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
     { header: "Amarillas", key: "Amarillas", width: 10 }, { header: "Rojas", key: "Rojas", width: 8 },
     { header: "Tiros", key: "Tiros", width: 8 }, { header: "A puerta", key: "A puerta", width: 9 },
     { header: "Al palo", key: "Al palo", width: 9 },
-  ], filas: alineaciones }]);
-
-  await escribirLibro("estadisticas", [{ nombre: "Estadísticas", columnas: [
+  ];
+  const colEstadisticas = [
     { header: "Partido ID", key: "Partido ID", width: 10 }, { header: "Equipo ID", key: "Equipo ID", width: 10 },
     { header: "Posesión", key: "posesion", width: 10 }, { header: "Tiros", key: "tiros", width: 8 },
     { header: "Tiros a puerta", key: "tirosPuerta", width: 13 }, { header: "Tiros fuera", key: "tirosFuera", width: 11 },
@@ -345,11 +319,21 @@ export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
     { header: "Amarillas", key: "amarillas", width: 10 }, { header: "Rojas", key: "rojas", width: 8 },
     { header: "Paradas", key: "paradas", width: 8 }, { header: "Pases", key: "pases", width: 8 },
     { header: "Pases precisos", key: "pasesPrecision", width: 13 }, { header: "% Pases", key: "pasosPct", width: 9 },
-  ], filas: estadisticas }]);
+  ];
+
+  const nuevasLigas = await agregarFilas("ligas", colLigas, [...ligas.values()], ["Nombre"]);
+  const nuevasTemp = await agregarFilas("temporadas", colTemporadas, [...temporadas.values()], ["Liga ID", "Año"]);
+  const nuevosEq = await agregarFilas("equipos", colEquipos, [...equipos.values()], ["Nombre"]);
+  const nuevosArb = await agregarFilas("arbitros", colArbitros, [...arbitros.values()], ["Nombre"]);
+  const nuevosJug = await agregarFilas("jugadores", colJugadores, [...jugadores.values()], ["Nombre", "Equipo ID"]);
+  const nuevosPart = await agregarFilas("partidos", colPartidos, partidos, ["Fecha", "Local", "Visitante"]);
+  const nuevosEv = await agregarFilas("eventos", colEventos, eventos, ["Partido ID", "Minuto", "Tipo", "Jugador ID"]);
+  const nuevasAl = await agregarFilas("alineaciones", colAlineaciones, alineaciones, ["Partido ID", "Equipo ID", "Jugador ID"]);
+  const nuevasStats = await agregarFilas("estadisticas", colEstadisticas, estadisticas, ["Partido ID", "Equipo ID"]);
 
   return {
-    partidos: partidos.length, equipos: equipos.size, jugadores: jugadores.size,
-    eventos: eventos.length, alineaciones: alineaciones.length, estadisticas: estadisticas.length,
-    mensaje: `Ingesta completada: ${partidos.length} partidos, ${equipos.size} equipos, ${jugadores.size} jugadores, ${eventos.length} eventos.`,
+    partidos: nuevosPart, equipos: nuevosEq, jugadores: nuevosJug,
+    eventos: nuevosEv, alineaciones: nuevasAl, estadisticas: nuevasStats,
+    mensaje: `Ingesta completada: +${nuevosPart} partidos, +${nuevosEq} equipos, +${nuevosJug} jugadores, +${nuevosEv} eventos, +${nuevasAl} alineaciones, +${nuevasStats} estadísticas.`,
   };
 }
