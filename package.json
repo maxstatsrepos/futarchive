@@ -2,7 +2,7 @@
   "name": "nextjs-postgresql-template",
   "version": "1.0.0",
   "description": "Buscador de Fútbol · Base de datos de partidos",
-  "author": "Tu Nombre",
+  "author": "Agobe",
   "private": true,
   "main": "electron/main.js",
   "scripts": {
