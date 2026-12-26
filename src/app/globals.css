@@ -1,0 +1,84 @@
+@import "tailwindcss";
+
+:root {
+  --app: #e9eff7;
+  --panel: #ffffff;
+  --line: #d3dde9;
+  --ink: #1b2536;
+  --muted: #6a7a90;
+  --alt: #f5f8fc;
+  --hover: #e6f0fc;
+  --soft: #eef3f9;
+}
+
+.dark {
+  --app: #0a1422;
+  --panel: #101e32;
+  --line: #213652;
+  --ink: #e4ecf7;
+  --muted: #8ea2bd;
+  --alt: #0d1a2c;
+  --hover: #15304f;
+  --soft: #14263d;
+}
+
+@theme inline {
+  --color-app: var(--app);
+  --color-panel: var(--panel);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-alt: var(--alt);
+  --color-hover: var(--hover);
+  --color-soft: var(--soft);
+  --color-brand: #0f3b6e;
+  --color-brand-2: #1d5fa8;
+  --color-win: #1f9d57;
+  --color-loss: #c63d2f;
+  --color-warn: #d18a0c;
+}
+
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  font-family: "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: 12px;
+  background: var(--app);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted) 45%, transparent) transparent;
+}
+
+button,
+select,
+input {
+  transition: background-color 150ms, border-color 150ms, color 150ms, opacity 150ms;
+}
+
+select,
+input {
+  color: var(--ink);
+}
+
+@keyframes indeterminado {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(350%); }
+}
+
+@keyframes aparecer {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+.anim-in {
+  animation: aparecer 180ms ease-out both;
+}
