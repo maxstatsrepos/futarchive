@@ -13,7 +13,15 @@ async function getJson<T>(url: string, headers: Record<string, string>): Promise
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// ---------- Football-Data.org ----------
+export type Progreso = {
+  fase: string;
+  mensaje: string;
+  actual?: number;
+  total?: number;
+  porcentaje?: number;
+};
+export type OnProgreso = (p: Progreso) => void;
+
 type FDTeam = { id: number; name: string; shortName?: string; tla?: string; crest?: string };
 type FDMatch = {
   id: number; utcDate: string; status: string; matchday: number | null; stage: string;
@@ -24,7 +32,6 @@ type FDMatch = {
   referees?: { name: string; nationality?: string }[];
 };
 
-// ---------- API-Football ----------
 type AFFixture = {
   fixture: { id: number; date: string; venue: { name: string | null }; referee: string | null };
   league: { id: number; name: string; season: number; round: string };
@@ -52,12 +59,16 @@ export interface ResultadoIngesta {
   mensaje: string;
 }
 
-export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
+export async function ejecutarIngesta(onProgreso?: OnProgreso): Promise<ResultadoIngesta> {
+  const emit = (p: Progreso) => { try { onProgreso?.(p); } catch {} };
   const fd = fdToken();
   const af = afKey();
   if (!fd && !af) {
+    emit({ fase: "error", mensaje: "Faltan tokens en .env", porcentaje: 0 });
     return { partidos: 0, equipos: 0, jugadores: 0, eventos: 0, alineaciones: 0, estadisticas: 0, mensaje: "Faltan FOOTBALL_DATA_TOKEN y API_FOOTBALL_KEY en .env" };
   }
+
+  emit({ fase: "inicio", mensaje: "Iniciando ingesta…", porcentaje: 0 });
 
   const ligas = new Map<string, { ID: number; Nombre: string; País: string }>();
   const temporadas = new Map<string, { ID: number; "Liga ID": number; Año: number; Nombre: string }>();
@@ -106,11 +117,18 @@ export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
   const temporada = 2024;
 
   if (fd) {
-    for (const comp of competiciones) {
+    for (let i = 0; i < competiciones.length; i++) {
+      const comp = competiciones[i];
+      emit({ fase: "football-data", mensaje: `Descargando ${comp} ${temporada}…`, actual: i + 1, total: competiciones.length, porcentaje: Math.round(((i + 0.2) / competiciones.length) * 40) });
       let data: { matches: FDMatch[] };
       try {
         data = await getJson<{ matches: FDMatch[] }>(`${FD}/competitions/${comp}/matches?season=${temporada}`, { "X-Auth-Token": fd });
-      } catch (e) { console.error(`FD ${comp}:`, (e as Error).message); await sleep(6500); continue; }
+      } catch (e) {
+        console.error(`FD ${comp}:`, (e as Error).message);
+        emit({ fase: "football-data", mensaje: `Error en ${comp}: ${(e as Error).message}`, actual: i + 1, total: competiciones.length });
+        await sleep(6500);
+        continue;
+      }
 
       for (const m of data.matches) {
         if (m.status !== "FINISHED") continue;
@@ -132,6 +150,7 @@ export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
           "Stats Avanzada": false, "API Fixture ID": null,
         });
       }
+      emit({ fase: "football-data", mensaje: `Football-Data ${comp}: ${partidos.length} partidos acumulados`, actual: i + 1, total: competiciones.length, porcentaje: Math.round(((i + 1) / competiciones.length) * 40) });
       await sleep(6500);
     }
   }
@@ -146,7 +165,9 @@ export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
     ];
     const fixtureIds: { fixtureId: number; ligaNombre: string; local: string; visitante: string; fecha: string; gl: number; gv: number; estadio: string | null; arbitro: string | null; ronda: string }[] = [];
 
-    for (const L of afLeagues) {
+    for (let i = 0; i < afLeagues.length; i++) {
+      const L = afLeagues[i];
+      emit({ fase: "api-football", mensaje: `Buscando fixtures de ${L.nombre}…`, actual: i + 1, total: afLeagues.length, porcentaje: 40 + Math.round(((i + 0.2) / afLeagues.length) * 10) });
       try {
         const r = await getJson<{ response: AFFixture[] }>(
           `${AF}/fixtures?league=${L.id}&season=${temporada}&status=FT`,
@@ -170,6 +191,7 @@ export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
     const maxFixtures = Math.min(fixtureIds.length, 30);
     for (let i = 0; i < maxFixtures; i++) {
       const fx = fixtureIds[i];
+      emit({ fase: "api-football", mensaje: `Procesando ${fx.local} - ${fx.visitante}`, actual: i + 1, total: maxFixtures, porcentaje: 50 + Math.round(((i + 1) / Math.max(1, maxFixtures)) * 40) });
       const match = partidos.find((p) =>
         p["Local"] === fx.local && p["Visitante"] === fx.visitante && p["Fecha"] === fx.fecha);
       if (!match) continue;
@@ -252,7 +274,9 @@ export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
     }
 
     const equiposMuestra = [...equipos.values()].slice(0, 8);
-    for (const eq of equiposMuestra) {
+    for (let idx = 0; idx < equiposMuestra.length; idx++) {
+      const eq = equiposMuestra[idx];
+      emit({ fase: "api-football", mensaje: `Descargando plantillas (${eq.Nombre})…`, actual: idx + 1, total: equiposMuestra.length, porcentaje: 90 + Math.round(((idx + 1) / Math.max(1, equiposMuestra.length)) * 8) });
       try {
         const r = await getJson<{ response: AFPlayer[] }>(`${AF}/players?team=${eq.ID}&season=${temporada}`, { "x-apisports-key": af });
         for (const p of r.response) {
@@ -264,6 +288,8 @@ export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
   }
 
   // ---------- 3. Escribir Excel (append, sin borrar) ----------
+  emit({ fase: "excel", mensaje: "Guardando en Excel…", porcentaje: 99 });
+
   const colLigas = [
     { header: "ID", key: "ID", width: 8 }, { header: "Nombre", key: "Nombre", width: 28 }, { header: "País", key: "País", width: 18 },
   ];
@@ -330,6 +356,8 @@ export async function ejecutarIngesta(): Promise<ResultadoIngesta> {
   const nuevosEv = await agregarFilas("eventos", colEventos, eventos, ["Partido ID", "Minuto", "Tipo", "Jugador ID"]);
   const nuevasAl = await agregarFilas("alineaciones", colAlineaciones, alineaciones, ["Partido ID", "Equipo ID", "Jugador ID"]);
   const nuevasStats = await agregarFilas("estadisticas", colEstadisticas, estadisticas, ["Partido ID", "Equipo ID"]);
+
+  emit({ fase: "fin", mensaje: "Ingesta completada", porcentaje: 100 });
 
   return {
     partidos: nuevosPart, equipos: nuevosEq, jugadores: nuevosJug,
