@@ -1,0 +1,37 @@
+name: Build Windows EXE
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Build Next.js standalone
+        run: npm run build
+        env:
+          DATABASE_URL: postgresql://neondb_owner:npg_hew6xG7VfZQn@ep-polished-firefly-bnsx5x06-pooler.c-10.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require
+      - name: Copy static assets into standalone
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse -Force .next/static .next/standalone/.next/static
+          if (Test-Path public) { Copy-Item -Recurse -Force public .next/standalone/public }
+
+      - name: Build Electron installer
+        run: npx electron-builder --win --publish never
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist-electron/*.exe
