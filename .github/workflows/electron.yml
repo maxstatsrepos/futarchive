@@ -1,4 +1,4 @@
-appId: com.tuapp.buscadorfutbol
+appId: com.archivo.futbol
 productName: BuscadorFutbol
 directories:
   output: dist-electron
