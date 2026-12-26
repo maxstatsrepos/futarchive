@@ -1,18 +1,11 @@
-import { db } from "@/db";
-import { sql } from "drizzle-orm";
-
+import { cargarBD } from "@/lib/datos";
 export const dynamic = "force-dynamic";
-
-/** GET /api/jugadores?q=texto → sugerencias para autocompletar (solo BD local) */
 export async function GET(req: Request) {
-  const q = (new URL(req.url).searchParams.get("q") ?? "").trim().slice(0, 40);
+  const q = (new URL(req.url).searchParams.get("q") ?? "").trim();
   if (q.length < 2) return Response.json({ data: [] });
-  try {
-    const r = await db.execute<{ id: number; nombre: string; equipo: string }>(sql`
-      SELECT j.id, j.nombre, e.nombre AS equipo FROM jugadores j JOIN equipos e ON e.id = j.equipo_id
-      WHERE j.nombre ILIKE ${`%${q.replace(/[%_\\]/g, "\\$&")}%`} ORDER BY j.nombre LIMIT 8`);
-    return Response.json({ data: r.rows });
-  } catch {
-    return Response.json({ data: [] });
-  }
+  const bd = await cargarBD();
+  const norm = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const r = bd.jugadores.filter((j) => norm(j.nombre).includes(norm(q))).slice(0, 8)
+    .map((j) => ({ id: j.id, nombre: j.nombre, equipo: bd.equipos.find((e) => e.id === j.equipoId)?.nombre ?? "" }));
+  return Response.json({ data: r });
 }
