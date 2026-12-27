@@ -43,7 +43,7 @@ function startNext() {
       HOSTNAME: "127.0.0.1",
       NODE_ENV: "production",
       ELECTRON_RUN_AS_NODE: "1",
-      APP_ROOT: path.dirname(app.getPath("exe")),
+      APP_ROOT: app.getPath("userData"),
     },
     stdio: "inherit",
   });
