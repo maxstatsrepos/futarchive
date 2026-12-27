@@ -1,13 +1,40 @@
 appId: com.tuapp.buscadorfutbol
 productName: BuscadorFutbol
+version: 1.0.0
+compression: maximum
+npmRebuild: false
+asar: true
+asarUnpack:
+  - "**/node_modules/exceljs/**"
 directories:
   output: dist-electron
 files:
   - electron/**/*
   - package.json
+  - "!node_modules/**/*"
+  - "!**/*.map"
+  - "!**/*.d.ts"
+  - "!**/README*"
+  - "!**/LICENSE*"
+  - "!**/CHANGELOG*"
+  - "!**/.github/**"
+  - "!**/test/**"
+  - "!**/tests/**"
+  - "!**/__tests__/**"
 extraResources:
   - from: .next/standalone
     to: app
+    filter:
+      - "**/*"
+      - "!**/*.map"
+      - "!**/*.d.ts"
+      - "!**/README*"
+      - "!**/LICENSE*"
+      - "!**/CHANGELOG*"
+      - "!**/.github/**"
+      - "!**/test/**"
+      - "!**/tests/**"
+      - "!**/__tests__/**"
   - from: .next/static
     to: app/.next/static
 win:
@@ -16,3 +43,4 @@ win:
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
+  differentialPackage: true
