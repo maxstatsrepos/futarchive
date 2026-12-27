@@ -8,7 +8,10 @@ const normalizar = (n: string) => n.normalize("NFD").replace(/[\u0300-\u036f]/g,
 
 async function getJson<T>(url: string, headers: Record<string, string>): Promise<T> {
   const r = await fetch(url, { headers });
-  if (!r.ok) throw new Error(`${url} → ${r.status}`);
+  if (!r.ok) {
+    const txt = await r.text().catch(() => "");
+    throw new Error(`${url} → ${r.status} ${txt.slice(0, 120)}`);
+  }
   return (await r.json()) as T;
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -120,37 +123,42 @@ export async function ejecutarIngesta(onProgreso?: OnProgreso): Promise<Resultad
     for (let i = 0; i < competiciones.length; i++) {
       const comp = competiciones[i];
       emit({ fase: "football-data", mensaje: `Descargando ${comp} ${temporada}…`, actual: i + 1, total: competiciones.length, porcentaje: Math.round(((i + 0.2) / competiciones.length) * 40) });
-      let data: { matches: FDMatch[] };
       try {
-        data = await getJson<{ matches: FDMatch[] }>(`${FD}/competitions/${comp}/matches?season=${temporada}`, { "X-Auth-Token": fd });
+        const data = await getJson<{ matches?: FDMatch[]; error?: string }>(
+          `${FD}/competitions/${comp}/matches?season=${temporada}`,
+          { "X-Auth-Token": fd },
+        );
+        if (!data.matches) {
+          console.warn(`FD ${comp}:`, data.error ?? "sin matches");
+          emit({ fase: "football-data", mensaje: `FD ${comp}: sin datos`, actual: i + 1, total: competiciones.length });
+          await sleep(6500);
+          continue;
+        }
+        for (const m of data.matches) {
+          if (m.status !== "FINISHED") continue;
+          const gl = m.score?.fullTime?.home, gv = m.score?.fullTime?.away;
+          if (gl === null || gl === undefined || gv === null || gv === undefined) continue;
+
+          const liga = upsertLiga(m.competition.name, m.competition.area.name);
+          const temp = upsertTemp(liga.ID, temporada);
+          const loc = upsertEq(m.homeTeam.name, liga.ID, (m.homeTeam.tla ?? m.homeTeam.name.slice(0, 3)).toUpperCase(), m.homeTeam.crest ?? null);
+          const vis = upsertEq(m.awayTeam.name, liga.ID, (m.awayTeam.tla ?? m.awayTeam.name.slice(0, 3)).toUpperCase(), m.awayTeam.crest ?? null);
+          let arbNombre: string | null = null;
+          const ref = m.referees?.[0];
+          if (ref) { upsertArb(ref.name, ref.nationality ?? null); arbNombre = ref.name; }
+
+          partidos.push({
+            ID: ++idPart, Fecha: m.utcDate.slice(0, 10), Liga: liga.Nombre, Temporada: temp.Nombre,
+            Fase: m.stage ?? "Regular", Jornada: m.matchday, Local: loc.Nombre, "Goles L": gl,
+            "Goles V": gv, Visitante: vis.Nombre, "Árbitro": arbNombre, Estadio: null,
+            "Stats Avanzada": false, "API Fixture ID": null,
+          });
+        }
+        emit({ fase: "football-data", mensaje: `Football-Data ${comp}: ${partidos.length} partidos acumulados`, actual: i + 1, total: competiciones.length, porcentaje: Math.round(((i + 1) / competiciones.length) * 40) });
       } catch (e) {
         console.error(`FD ${comp}:`, (e as Error).message);
         emit({ fase: "football-data", mensaje: `Error en ${comp}: ${(e as Error).message}`, actual: i + 1, total: competiciones.length });
-        await sleep(6500);
-        continue;
       }
-
-      for (const m of data.matches) {
-        if (m.status !== "FINISHED") continue;
-        const gl = m.score.fullTime.home, gv = m.score.fullTime.away;
-        if (gl === null || gv === null) continue;
-
-        const liga = upsertLiga(m.competition.name, m.competition.area.name);
-        const temp = upsertTemp(liga.ID, temporada);
-        const loc = upsertEq(m.homeTeam.name, liga.ID, (m.homeTeam.tla ?? m.homeTeam.name.slice(0, 3)).toUpperCase(), m.homeTeam.crest ?? null);
-        const vis = upsertEq(m.awayTeam.name, liga.ID, (m.awayTeam.tla ?? m.awayTeam.name.slice(0, 3)).toUpperCase(), m.awayTeam.crest ?? null);
-        let arbNombre: string | null = null;
-        const ref = m.referees?.[0];
-        if (ref) { upsertArb(ref.name, ref.nationality ?? null); arbNombre = ref.name; }
-
-        partidos.push({
-          ID: ++idPart, Fecha: m.utcDate.slice(0, 10), Liga: liga.Nombre, Temporada: temp.Nombre,
-          Fase: m.stage ?? "Regular", Jornada: m.matchday, Local: loc.Nombre, "Goles L": gl,
-          "Goles V": gv, Visitante: vis.Nombre, "Árbitro": arbNombre, Estadio: null,
-          "Stats Avanzada": false, "API Fixture ID": null,
-        });
-      }
-      emit({ fase: "football-data", mensaje: `Football-Data ${comp}: ${partidos.length} partidos acumulados`, actual: i + 1, total: competiciones.length, porcentaje: Math.round(((i + 1) / competiciones.length) * 40) });
       await sleep(6500);
     }
   }
@@ -169,18 +177,18 @@ export async function ejecutarIngesta(onProgreso?: OnProgreso): Promise<Resultad
       const L = afLeagues[i];
       emit({ fase: "api-football", mensaje: `Buscando fixtures de ${L.nombre}…`, actual: i + 1, total: afLeagues.length, porcentaje: 40 + Math.round(((i + 0.2) / afLeagues.length) * 10) });
       try {
-        const r = await getJson<{ response: AFFixture[] }>(
+        const r = await getJson<{ response?: AFFixture[] }>(
           `${AF}/fixtures?league=${L.id}&season=${temporada}&status=FT`,
           { "x-apisports-key": af },
         );
-        for (const f of r.response) {
+        for (const f of r.response ?? []) {
           const gl = f.goals.home, gv = f.goals.away;
           if (gl === null || gv === null) continue;
           fixtureIds.push({
             fixtureId: f.fixture.id, ligaNombre: L.nombre,
             local: f.teams.home.name, visitante: f.teams.away.name,
             fecha: f.fixture.date.slice(0, 10), gl, gv,
-            estadio: f.fixture.venue.name, arbitro: f.fixture.referee,
+            estadio: f.fixture.venue?.name ?? null, arbitro: f.fixture.referee,
             ronda: f.league.round,
           });
         }
@@ -206,11 +214,11 @@ export async function ejecutarIngesta(onProgreso?: OnProgreso): Promise<Resultad
       const vis = equipos.get(String(match["Visitante"]))!;
 
       try {
-        const r = await getJson<{ response: { events: AFEvent[]; lineups: AFLineup[]; statistics: AFStats[] }[] }>(
+        const r = await getJson<{ response?: { events?: AFEvent[]; lineups?: AFLineup[]; statistics?: AFStats[] }[] }>(
           `${AF}/fixtures?id=${fx.fixtureId}`,
           { "x-apisports-key": af },
         );
-        const data = r.response[0];
+        const data = r.response?.[0];
         if (!data) continue;
 
         for (const e of data.events ?? []) {
@@ -278,8 +286,8 @@ export async function ejecutarIngesta(onProgreso?: OnProgreso): Promise<Resultad
       const eq = equiposMuestra[idx];
       emit({ fase: "api-football", mensaje: `Descargando plantillas (${eq.Nombre})…`, actual: idx + 1, total: equiposMuestra.length, porcentaje: 90 + Math.round(((idx + 1) / Math.max(1, equiposMuestra.length)) * 8) });
       try {
-        const r = await getJson<{ response: AFPlayer[] }>(`${AF}/players?team=${eq.ID}&season=${temporada}`, { "x-apisports-key": af });
-        for (const p of r.response) {
+        const r = await getJson<{ response?: AFPlayer[] }>(`${AF}/players?team=${eq.ID}&season=${temporada}`, { "x-apisports-key": af });
+        for (const p of r.response ?? []) {
           upsertJug(p.player.name, eq.ID, { edad: p.player.age ?? null, nacionalidad: p.player.nationality ?? null, posicion: p.player.position ?? null });
         }
       } catch (e) { console.error(`AF players ${eq.Nombre}:`, (e as Error).message); }
