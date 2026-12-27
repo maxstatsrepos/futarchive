@@ -18,7 +18,7 @@ export async function POST() {
         send({ tipo: "fin", data: r, mensaje: r.mensaje });
       } catch (e) {
         console.error(e);
-        send({ tipo: "error", mensaje: "No se pudo ejecutar la ingesta" });
+        send({ tipo: "error", mensaje: (e as Error).message || "No se pudo ejecutar la ingesta" });
       } finally {
         controller.close();
       }
