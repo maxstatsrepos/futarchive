@@ -1,6 +1,5 @@
 appId: com.tuapp.buscadorfutbol
 productName: BuscadorFutbol
-version: 1.0.0
 compression: maximum
 npmRebuild: false
 asar: true
